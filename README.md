@@ -62,8 +62,9 @@ Se o ZIP do repositório ainda não estiver disponível, a publicação inicial 
 GitHub Pages ainda não foi concluída. Consulte a execução **Publish Kodi
 repository** na aba **Actions** do GitHub e as instruções de configuração em
 [`publish-kodi-repository.yml`](.github/workflows/publish-kodi-repository.yml).
-Na primeira publicação, configure **Settings > Pages > Build and deployment >
-Source: GitHub Actions** no repositório GitHub.
+O workflow tenta habilitar o Pages automaticamente. Se o GitHub negar essa
+permissão, configure **Settings > Pages > Build and deployment > Source: GitHub
+Actions** uma vez e reexecute o workflow.
 
 ### Publicação de atualizações
 
