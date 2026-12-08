@@ -1,13 +1,13 @@
 
 
 import sys
-from urllib import urlencode
-from urlparse import parse_qsl
-from urlparse import urlparse
+import os
+from urllib.parse import parse_qsl, urlencode, urlparse
 import xbmcgui
 import xbmcaddon
 import xbmcplugin
 import xbmc
+import xbmcvfs
 from resources.lib.F1TVParser.F1TV_Minimal_API import F1TV_API
 from datetime import datetime
 import time
@@ -24,7 +24,7 @@ _api_manager = F1TV_API()
 _ADDON = xbmcaddon.Addon()
 
 def fix_string(string_to_fix):
-    return u' '.join(string_to_fix).encode('utf-8').strip()
+    return u' '.join(string_to_fix).strip()
 
 def get_url(**kwargs):
     """
@@ -37,57 +37,217 @@ def get_url(**kwargs):
     return '{0}?{1}'.format(_url, urlencode(kwargs))
 
 def get_mainpage():
-    #Get the current live event from sets - sometimes there is nothing live, easiest way to stop errors is to just try: except:
-    event_uid = _api_manager.getLiveEvent()
-    if event_uid != None:
-        #Get name for nice display
-        event = _api_manager.getEvent(event_uid=event_uid)
-        eventname = "Current Event - {name}".format(name=event['name'])
-        list_item = xbmcgui.ListItem(label=eventname)
-        url = get_url(action='list_sessions', event_uid=event_uid, event_name=eventname)
-        xbmcplugin.addDirectoryItem(_handle, url, list_item, True)
+    try:
+        rails = _api_manager.getHomeRails()
+    except requests.exceptions.RequestException as error:
+        xbmc.log('Unable to load F1 TV home page: {}'.format(error), xbmc.LOGERROR)
+        xbmcgui.Dialog().notification(
+            'F1 TV unavailable',
+            'Could not load the current F1 TV home page.',
+            xbmcvfs.translatePath('special://home/addons/plugin.video.f1tv/icon.png'),
+            5000
+        )
+        rails = []
+    except ValueError as error:
+        xbmc.log('Unable to load F1 TV home page: {}'.format(error), xbmc.LOGERROR)
+        xbmcgui.Dialog().notification(
+            'F1 TV unavailable',
+            str(error),
+            xbmcvfs.translatePath('special://home/addons/plugin.video.f1tv/icon.png'),
+            5000
+        )
+        rails = []
 
-    list_item = xbmcgui.ListItem(label="List by Season")
-    url = get_url(action='list_seasons')
-
-    xbmcplugin.addDirectoryItem(_handle, url, list_item, True)
-
-    list_item = xbmcgui.ListItem(label="List by Circuit")
-    url = get_url(action='list_circuits')
-
-    xbmcplugin.addDirectoryItem(_handle, url, list_item, True)
-    
-    list_item = xbmcgui.ListItem(label="Sets")
-    url = get_url(action='list_sets')
-    
-    xbmcplugin.addDirectoryItem(_handle, url, list_item, True)    
-
+    _add_home_rails(rails)
     list_item = xbmcgui.ListItem(label="Settings")
-    url = get_url(action='settings')
-
-    xbmcplugin.addDirectoryItem(_handle, url, list_item, True)
-
-    # Add a sort method for the virtual folder items (alphabetically, ignore articles)
+    xbmcplugin.addDirectoryItem(_handle, get_url(action='settings'), list_item, True)
     xbmcplugin.addSortMethod(_handle, xbmcplugin.SORT_METHOD_UNSORTED)
-    # Finish creating a virtual folder.
     xbmcplugin.endOfDirectory(_handle)
 
-def list_sets():
-    xbmcplugin.setPluginCategory(_handle, 'Sets')
+
+def _add_home_rails(rails, page_id=None):
+    for rail in rails:
+        list_item = xbmcgui.ListItem(label=rail['title'])
+        if rail.get('page_id'):
+            if rail.get('search'):
+                url = get_url(action='search_modern_content')
+            else:
+                url = get_url(
+                    action='list_modern_page',
+                    page_id=rail['page_id'],
+                    page_title=rail['title']
+                )
+        else:
+            route_params = {
+                'action': 'list_home_rail',
+                'rail_id': rail['id'],
+                'rail_title': rail['title']
+            }
+            if page_id is not None:
+                route_params['page_id'] = page_id
+            url = get_url(**route_params)
+        xbmcplugin.addDirectoryItem(_handle, url, list_item, True)
+
+
+def list_home_rail(rail_id, rail_title, page_id=None):
+    source_page_id = page_id or rail_id.partition('_')[0]
+    if source_page_id.isdigit():
+        rails = _api_manager.getHomeRails(page_id=source_page_id)
+    else:
+        rails = _api_manager.getHomeRails()
+    rail = next((item for item in rails if item['id'] == rail_id), None)
+    if rail is None:
+        raise ValueError('The selected F1 TV home section is no longer available.')
+
+    xbmcplugin.setPluginCategory(_handle, rail_title)
     xbmcplugin.setContent(_handle, 'videos')
-    sets = _api_manager.getSets()
-    for item in sets:
-        if item['content_type']=='content':
-            episode = _api_manager.getEpisodeMetadata(episode_uid=item['content_url']['uid'])
-            list_episode(episode=episode)
-        elif item['content_type']=='set':
-            set_metadata=_api_manager.getSetMetadata(set_uid=item['content_url']['uid'])
-            list_item = xbmcgui.ListItem(label=set_metadata['title'])
-            url = get_url(action='list_set_content', set_uid=item['content_url']['uid'], set_name=set_metadata['title'])
-            xbmcplugin.addDirectoryItem(_handle, url, list_item, True)
-    #Add a sort method for the virtual folder items (alphabetically, ignore articles)
+    for card in rail['items']:
+        metadata = card.get('metadata')
+        if not isinstance(metadata, dict):
+            continue
+        title = metadata.get('title') or metadata.get('label')
+        if not title:
+            continue
+
+        content_id = metadata.get('contentId')
+        content_type = metadata.get('contentType')
+        actions = card.get('actions')
+        action = actions[0] if isinstance(actions, list) and actions else {}
+        action_uri = action.get('uri', '') if isinstance(action, dict) else ''
+        page_match = re.search(r'/PAGE/([0-9]+)/PRO/2(?:\?|$)', action_uri)
+        is_video = content_type == 'VIDEO' and content_id is not None
+        if not is_video and not page_match:
+            continue
+
+        list_item = xbmcgui.ListItem(label=title)
+        image = metadata.get('pictureUrl') or ''
+        if image:
+            list_item.setArt({'thumb': image, 'icon': image, 'fanart': image})
+        list_item.setInfo('video', {
+            'title': title,
+            'plot': metadata.get('shortDescription', ''),
+            'year': metadata.get('year'),
+            'genre': 'Motorsport',
+            'mediatype': 'video'
+        })
+
+        if is_video:
+            list_item.setProperty('IsPlayable', 'true')
+            url = get_url(action='playModernContent', content_id=content_id)
+            is_folder = False
+        else:
+            url = get_url(
+                action='list_modern_page',
+                page_id=page_match.group(1),
+                page_title=title
+            )
+            is_folder = True
+        xbmcplugin.addDirectoryItem(_handle, url, list_item, is_folder)
+
     xbmcplugin.addSortMethod(_handle, xbmcplugin.SORT_METHOD_UNSORTED)
-    # Finish creating a virtual folder.
+    xbmcplugin.endOfDirectory(_handle)
+
+
+def list_modern_page(page_id, page_title):
+    xbmcplugin.setPluginCategory(_handle, page_title)
+    xbmcplugin.setContent(_handle, 'videos')
+    _add_home_rails(_api_manager.getHomeRails(page_id=page_id), page_id=page_id)
+    xbmcplugin.addSortMethod(_handle, xbmcplugin.SORT_METHOD_UNSORTED)
+    xbmcplugin.endOfDirectory(_handle)
+
+
+def search_modern_content():
+    query = xbmcgui.Dialog().input('Search F1 TV')
+    if not isinstance(query, str) or not query.strip():
+        xbmcplugin.endOfDirectory(_handle)
+        return
+    query = query.strip()
+
+    try:
+        results = _api_manager.getModernSearch(query)
+    except requests.exceptions.RequestException as error:
+        xbmc.log('Unable to search F1 TV content: {}'.format(error), xbmc.LOGERROR)
+        xbmcgui.Dialog().notification(
+            'F1 TV search unavailable',
+            'Could not load search results.',
+            xbmcvfs.translatePath('special://home/addons/plugin.video.f1tv/icon.png'),
+            5000
+        )
+        xbmcplugin.endOfDirectory(_handle)
+        return
+    except ValueError as error:
+        xbmc.log('Unable to search F1 TV content: {}'.format(error), xbmc.LOGERROR)
+        xbmcgui.Dialog().notification(
+            'F1 TV search unavailable',
+            str(error),
+            xbmcvfs.translatePath('special://home/addons/plugin.video.f1tv/icon.png'),
+            5000
+        )
+        xbmcplugin.endOfDirectory(_handle)
+        return
+
+    xbmcplugin.setPluginCategory(_handle, 'Search: {}'.format(query))
+    xbmcplugin.setContent(_handle, 'videos')
+    for card in results:
+        metadata = card.get('metadata')
+        if not isinstance(metadata, dict):
+            continue
+        title = metadata.get('title') or metadata.get('label')
+        if not title:
+            continue
+
+        content_id = metadata.get('contentId')
+        is_video = metadata.get('contentType') == 'VIDEO' and content_id is not None
+        actions = card.get('actions')
+        action = actions[0] if isinstance(actions, list) and actions else {}
+        action_uri = action.get('uri', '') if isinstance(action, dict) else ''
+        page_match = (
+            re.search(r'/PAGE/([0-9]+)/PRO/2(?:\?|$)', action_uri)
+            if isinstance(action_uri, str) else None
+        )
+        if not is_video and not page_match:
+            continue
+
+        list_item = xbmcgui.ListItem(label=title)
+        image = metadata.get('pictureUrl') or ''
+        if image:
+            list_item.setArt({'thumb': image, 'icon': image, 'fanart': image})
+        list_item.setInfo('video', {
+            'title': title,
+            'plot': metadata.get('shortDescription', ''),
+            'year': metadata.get('year'),
+            'genre': 'Motorsport',
+            'mediatype': 'video'
+        })
+
+        if is_video:
+            list_item.setProperty('IsPlayable', 'true')
+            url = get_url(action='playModernContent', content_id=content_id)
+            is_folder = False
+        else:
+            url = get_url(
+                action='list_modern_page',
+                page_id=page_match.group(1),
+                page_title=title
+            )
+            is_folder = True
+        xbmcplugin.addDirectoryItem(_handle, url, list_item, is_folder)
+
+    if not results:
+        xbmcgui.Dialog().notification(
+            'F1 TV search',
+            'No results found for "{}".'.format(query),
+            xbmcvfs.translatePath('special://home/addons/plugin.video.f1tv/icon.png'),
+            5000
+        )
+    xbmcplugin.addSortMethod(_handle, xbmcplugin.SORT_METHOD_UNSORTED)
+    xbmcplugin.endOfDirectory(_handle)
+
+
+def list_sets():
+    xbmcplugin.setPluginCategory(_handle, 'F1 TV Home')
+    _add_home_rails(_api_manager.getHomeRails())
+    xbmcplugin.addSortMethod(_handle, xbmcplugin.SORT_METHOD_UNSORTED)
     xbmcplugin.endOfDirectory(_handle)
 
 def list_set_content(set_uid,set_name):
@@ -408,13 +568,14 @@ def getCorrectedM3U8(stream_url):
             sub_path += component + '/'
     base_url = '{}://{}{}'.format(parts.scheme, parts.netloc, sub_path)
 
-    path = '{}{}'.format(xbmc.translatePath('special://temp'), 'fixed_stream.m3u8')
+    path = os.path.join(xbmcvfs.translatePath('special://temp'), 'fixed_stream.m3u8')
 
     out_file = open(path, 'w+')
     if r.ok:
-        if 'audio-aacl' in r.content:
+        content = r.content.decode('utf-8', 'ignore') if isinstance(r.content, bytes) else r.content
+        if 'audio-aacl' in content:
             try:
-                for line in r.content.splitlines():
+                for line in content.splitlines():
                     out_line = ''
                     if line.startswith('#EXT-X-MEDIA:') and 'TYPE=CLOSED-CAPTIONS' not in line:
                         audio_group = re.findall('GROUP-ID=\"(.*?)\"', line)[0]
@@ -425,7 +586,7 @@ def getCorrectedM3U8(stream_url):
                         audio_group = re.findall('AUDIO=\"(.*?)\"', line)[0]
                         out_line = line.replace(audio_group, 'AUDIO_1')
                     elif not line.startswith('#'):
-                        out_line = "{}{}".format(base_url, line) if 'http' not in uri else uri
+                        out_line = "{}{}".format(base_url, line) if 'http' not in line else line
                     else:
                         out_line = line
                     out_file.write(out_line+'\n')
@@ -433,7 +594,7 @@ def getCorrectedM3U8(stream_url):
                 xbmc.log('Malformatted M3U8')
         else:
             path = stream_url
-        xbmc.log(r.content, xbmc.LOGDEBUG)
+        xbmc.log(content, xbmc.LOGDEBUG)
 
     out_file.close()
 
@@ -445,6 +606,49 @@ def playVideo(stream_url):
     play_item = xbmcgui.ListItem(path=getCorrectedM3U8(stream_url=stream_url))
     xbmcplugin.setResolvedUrl(_handle, True, listitem=play_item)
 
+def playAdaptiveStream(stream_url, manifest_type='hls', entitlement_token=None):
+    if not stream_url:
+        xbmcgui.Dialog().notification('Playback unavailable', 'The current playback URL was not returned.', xbmcvfs.translatePath('special://home/addons/plugin.video.f1tv/icon.png'), 5000)
+        xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
+        return
+
+    play_item = xbmcgui.ListItem(path=stream_url)
+    play_item.setProperty('IsPlayable', 'true')
+    play_item.setProperty('inputstream', 'inputstream.adaptive')
+    play_item.setProperty('inputstreamaddon', 'inputstream.adaptive')
+    play_item.setProperty('inputstream.adaptive.manifest_type', manifest_type)
+
+    if manifest_type.lower() == 'mpd':
+        license_url = _ADDON.getSetting('license_url').strip()
+        license_api_key = _ADDON.getSetting('license_api_key').strip()
+        if not license_url:
+            license_url = 'https://v3.license.tiled.media/renew'
+        license_key = license_url + '|Referer=https://f1tv.formula1.com/&Origin=https://f1tv.formula1.com'
+        if license_api_key:
+            license_key += '&X-API-Key=' + license_api_key
+        license_key += '|R{SSM}|JBlicense'
+        play_item.setProperty('inputstream.adaptive.license_type', 'com.widevine.alpha')
+        play_item.setProperty('inputstream.adaptive.license_key', license_key)
+
+    if entitlement_token:
+        play_item.setProperty('inputstream.adaptive.stream_headers',
+                              'X-Entitlement-Token=' + entitlement_token)
+
+    xbmcplugin.setResolvedUrl(_handle, True, listitem=play_item)
+
+def playModernContent(content_id, channel_id=None):
+    stream_url, manifest_type, entitlement_token = _api_manager.getModernManifest(
+        content_id=content_id,
+        channel_id=channel_id
+    )
+    if manifest_type == 'mpd':
+        playAdaptiveStream(stream_url, 'mpd', entitlement_token)
+    elif manifest_type == 'hls':
+        playAdaptiveStream(stream_url, 'hls', entitlement_token)
+    else:
+        xbmcgui.Dialog().notification('Playback unavailable', 'No supported manifest was returned.', xbmcvfs.translatePath('special://home/addons/plugin.video.f1tv/icon.png'), 5000)
+        xbmcplugin.setResolvedUrl(_handle, False, xbmcgui.ListItem())
+
 def playEpisode(episode_slug):
     extended_episode = _api_manager.getEpisodePlaybackData(slug=episode_slug)
     asset_url = extended_episode['items'][0]['self']
@@ -454,6 +658,7 @@ def playEpisode(episode_slug):
 def playChannel(channel_url):
     stream_url= _api_manager.getChannelStream(channel_url=channel_url)
     playVideo(stream_url=stream_url)
+
 
 def router(paramstring):
     """
@@ -475,6 +680,12 @@ def router(paramstring):
             list_circuits()
         elif params['action'] == 'list_sets':
             list_sets()
+        elif params['action'] == 'list_home_rail':
+            list_home_rail(params['rail_id'], params['rail_title'], params.get('page_id'))
+        elif params['action'] == 'list_modern_page':
+            list_modern_page(params['page_id'], params['page_title'])
+        elif params['action'] == 'search_modern_content':
+            search_modern_content()
         elif params['action'] == 'list_season_events':
             # Display the list of videos in a provided category.
             list_season_events(params['season'], params['year'])
@@ -493,6 +704,9 @@ def router(paramstring):
             playEpisode(params['episode_slug'])
         elif params['action'] == 'playChannel':
             playChannel(params['channel_url'])
+        elif params['action'] == 'playModernContent':
+            channel_id = params.get('channel_id')
+            playModernContent(params['content_id'], channel_id)
         elif params['action'] == 'settings':
             _ADDON.openSettings()
         else:
@@ -509,22 +723,42 @@ def router(paramstring):
 def run():
     _api_manager.setLanguage(xbmc.getLanguage(format=xbmc.ISO_639_1))
 
-    if _ADDON.getSetting('apikey') == '' or _ADDON.getSetting('system_id') == '':
-        apikey, system_id = _api_manager.account_manager.exteractSessionData()
-        _ADDON.setSetting('apikey', apikey)
-        _ADDON.setSetting('system_id', system_id)
-    else:
-        _api_manager.account_manager.setSessionData(_ADDON.getSetting('apikey'), _ADDON.getSetting('system_id'))
-
     try:
-        _api_manager.login(_ADDON.getSetting("username"), _ADDON.getSetting("password"))
-        xbmc.log(xbmc.getLanguage(format=xbmc.ISO_639_1), xbmc.LOGERROR)
-    except ValueError as error:
+        username = _ADDON.getSetting('username').strip()
+        password = _ADDON.getSetting('password').strip()
+        if not username:
+            username = xbmcgui.Dialog().input('F1 TV e-mail')
+            if username:
+                username = username.strip()
+                _ADDON.setSetting('username', username)
+        if not password:
+            password = xbmcgui.Dialog().input('F1 TV password')
+            if password:
+                _ADDON.setSetting('password', password)
+        if not username or not password:
+            raise ValueError('F1 TV e-mail and password are required.')
 
-        response = xbmcgui.Dialog().yesno('Login not possible.', error.message, 'Enter Settings?',nolabel='Exit', yeslabel='Settings')
-        xbmc.log(error.message, xbmc.LOGERROR)
-        if response:
-            _ADDON.openSettings()
-
-        exit(1)
+        if _ADDON.getSetting('apikey') == '' or _ADDON.getSetting('system_id') == '':
+            apikey, system_id = _api_manager.account_manager.exteractSessionData()
+            _ADDON.setSetting('apikey', apikey)
+            _ADDON.setSetting('system_id', system_id)
+        else:
+            _api_manager.account_manager.setSessionData(
+                _ADDON.getSetting('apikey'),
+                _ADDON.getSetting('system_id')
+            )
+        _api_manager.login(username, password)
+    except (ValueError, requests.exceptions.RequestException) as error:
+        error_message = str(error)
+        xbmc.log(error_message, xbmc.LOGERROR)
+        xbmcgui.Dialog().notification(
+            'F1 TV sign-in failed',
+            error_message,
+            xbmcvfs.translatePath('special://home/addons/plugin.video.f1tv/icon.png'),
+            8000
+        )
+        list_item = xbmcgui.ListItem(label="Settings")
+        xbmcplugin.addDirectoryItem(_handle, get_url(action='settings'), list_item, True)
+        xbmcplugin.endOfDirectory(_handle)
+        return
     router(sys.argv[2][1:])

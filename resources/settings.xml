@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8" standalone="yes"?>
 <settings>
     <setting id="debug" type="bool" label="32001" default="false"/>
-    <setting label="40001" type="text" id="username" enable="!eq(-1,)" default=""/>
-    <setting label="40002" type="text" id="password" option="hidden"  enable="!eq(-1,)" default=""/>
+    <setting label="40001" type="text" id="username" default=""/>
+    <setting label="40002" type="text" id="password" option="hidden" default=""/>
     <setting label="40003" type="text" id="apikey" enable="false" default="" />
     <setting label="40004" type="text" id="system_id" enable="false" default="" />
+    <setting label="40005" type="text" id="license_api_key" option="hidden" default="" />
+    <setting label="40006" type="text" id="license_url" default="https://v3.license.tiled.media/renew" />
+    <setting label="40007" type="text" id="refresh_token" option="hidden" default="" />
 </settings>
 

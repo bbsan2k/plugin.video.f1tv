@@ -1,3 +1,8 @@
+v0.1.8
+- Refresh F1 TV API integration and modern playback
+- Add OAuth session refresh and local session storage
+- Add Kodi repository publishing workflow
+
 v0.1.4
 - Performance improvements through caching
 - Implemented caching of session and social tokens
