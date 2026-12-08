@@ -1,3 +1,12 @@
+v0.1.10
+- Use the F1 TV content search page and display its bundle results
+- Merge equivalent localized home entries and hide the F1 TV satisfaction survey
+
+v0.1.9
+- Use the PingOne pi.flow protocol and discover current F1 sign-in configuration
+- Send consistent Chrome on Windows headers during authentication
+- Include safe provider error codes and a Kodi sign-in traceback for debugging
+
 v0.1.8
 - Refresh F1 TV API integration and modern playback
 - Add OAuth session refresh and local session storage

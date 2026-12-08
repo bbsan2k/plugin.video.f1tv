@@ -1,0 +1,15 @@
+# Kodi Media Center language file
+# Addon Name: F1TV Kodi Plugin
+# Addon id: plugin.video.f1tv
+# Addon Provider: BBsan2k
+msgid ""
+msgstr ""
+"Project-Id-Version: F1TV Kodi Plugin\n"
+"Language: pt_BR\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgctxt "#40011"
+msgid "Search F1 TV"
+msgstr "Procurar na F1TV"

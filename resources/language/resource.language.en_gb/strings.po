@@ -69,3 +69,7 @@ msgstr "Complete sign-in in your browser, then return to Kodi and paste the full
 msgctxt "#40010"
 msgid "Paste the complete F1 TV return URL"
 msgstr "Paste the complete F1 TV return URL"
+
+msgctxt "#40011"
+msgid "Search F1 TV"
+msgstr "Search F1 TV"

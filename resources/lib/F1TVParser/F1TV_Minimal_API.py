@@ -7,18 +7,77 @@ import xbmc
 import os
 import requests
 try:
-    from urllib.parse import urlencode
+    from urllib.parse import urlencode, urlparse
 except ImportError:
+    from urlparse import urlparse
     from urllib import urlencode
 import time
 from datetime import datetime
 import locale
 import uuid
 import re
+import unicodedata
 
 from resources.lib.kodicache import Cache, conditional_headers
 
 string_types = (str,)
+
+
+def _normalize_home_title(title):
+    if not isinstance(title, string_types):
+        return ''
+    normalized = unicodedata.normalize('NFKD', title.lower())
+    normalized = ''.join(
+        character for character in normalized
+        if not unicodedata.combining(character)
+    )
+    return re.sub(r'[^a-z0-9]+', '', normalized)
+
+
+def _is_home_survey_title(title):
+    return _normalize_home_title(title) in (
+        'pesquisadaf1tv', 'f1tvpesquisa', 'f1tvsurvey',
+        'f1tvsatisfaction', 'satisfaction'
+    )
+
+
+def _home_title_key(title):
+    normalized = _normalize_home_title(title)
+    aliases = {
+        'documentaries': 'documentaries',
+        'documentarios': 'documentaries',
+        'shows': 'shows',
+        'programas': 'shows',
+        'mylist': 'mylist',
+        'aminhalista': 'mylist',
+        'minhalista': 'mylist'
+    }
+    return aliases.get(normalized, normalized)
+
+
+def _is_search_title(title):
+    if not isinstance(title, string_types):
+        return False
+    normalized = re.sub(r'[^a-z0-9]+', '', title.lower())
+    return normalized in (
+        'search', 'searchf1tv', 'pesquisa', 'pesquisanaf1tv',
+        'procura', 'procuranaf1tv', 'procurar', 'procurarf1tv',
+        'procurarnaf1tv'
+    )
+
+
+def _is_search_action(action):
+    if not isinstance(action, dict):
+        return False
+    href = action.get('href')
+    uri = action.get('uri')
+    for value in (href, uri):
+        if not isinstance(value, string_types):
+            continue
+        path = urlparse(value).path.rstrip('/').lower()
+        if path == '/search' or '/page/search/' in path:
+            return True
+    return False
 
 __MODERN_API_HEADERS__ = {
     'User-Agent': (
@@ -446,6 +505,22 @@ class F1TV_API:
                     action_uri = action.get('uri', '')
                     if not isinstance(action_uri, str):
                         continue
+                    is_search = _is_search_action(action)
+                    if is_search:
+                        if not any(link.get('search') for link in menu_links):
+                            menu_link = {
+                                'id': str(item.get('id', '')),
+                                'title': title,
+                                'search': True
+                            }
+                            page_match = re.search(
+                                r'/PAGE/([0-9]+)/PRO/2(?:\?.*)?$',
+                                action_uri
+                            )
+                            if page_match:
+                                menu_link['page_id'] = page_match.group(1)
+                            menu_links.append(menu_link)
+                        break
                     page_match = re.search(
                         r'/PAGE/([0-9]+)/PRO/2(?:\?.*)?$',
                         action_uri
@@ -456,8 +531,6 @@ class F1TV_API:
                             'title': title,
                             'page_id': page_match.group(1)
                         }
-                        if action.get('href') == '/search':
-                            menu_link['search'] = True
                         menu_links.append(menu_link)
                         break
 
@@ -499,7 +572,33 @@ class F1TV_API:
                     'title': title,
                     'items': items
                 })
-        return menu_links + rails
+        search_rail = None
+        filtered_rails = []
+        for rail in rails:
+            if _is_search_title(rail.get('title')):
+                if search_rail is None:
+                    search_rail = rail
+                continue
+            filtered_rails.append(rail)
+        rails = filtered_rails
+        if not any(link.get('search') for link in menu_links) and search_rail:
+            menu_links.append({
+                'id': search_rail['id'],
+                'title': search_rail['title'],
+                'search': True
+            })
+        items = []
+        seen_titles = set()
+        for item in menu_links + rails:
+            title = item.get('title')
+            if _is_home_survey_title(title):
+                continue
+            title_key = _home_title_key(title)
+            if title_key in seen_titles:
+                continue
+            seen_titles.add(title_key)
+            items.append(item)
+        return items
 
     def getModernSearch(self, query):
         """Return video and page cards from the current F1 TV search endpoint."""
@@ -521,12 +620,17 @@ class F1TV_API:
             if not isinstance(container, dict):
                 continue
             retrieved = container.get('retrieveItems')
-            if not isinstance(retrieved, dict) or retrieved.get('handling') != 'usersearch':
+            if isinstance(retrieved, dict) and retrieved.get('handling') == 'usersearch':
+                retrieved_result = retrieved.get('resultObj')
+                items = retrieved_result.get('containers') if isinstance(retrieved_result, dict) else None
+                if isinstance(items, list):
+                    results.extend(item for item in items if isinstance(item, dict))
                 continue
-            retrieved_result = retrieved.get('resultObj')
-            items = retrieved_result.get('containers') if isinstance(retrieved_result, dict) else None
-            if isinstance(items, list):
-                results.extend(item for item in items if isinstance(item, dict))
+            metadata = container.get('metadata')
+            if isinstance(metadata, dict) and (
+                metadata.get('contentId') is not None or container.get('actions')
+            ):
+                results.append(container)
         return results
 
     def setLanguage(self, language):

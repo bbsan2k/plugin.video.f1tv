@@ -28,6 +28,9 @@ A declaração de dependências está em [`addon.xml`](addon.xml).
 - Página inicial baseada nos menus e páginas do F1 TV
 - Navegação por temporadas, eventos, sessões e conjuntos de conteúdo
 - Busca de vídeos e páginas
+- Busca na F1 TV integrada à navegação inicial e localizada conforme o idioma do Kodi
+- Seções equivalentes em inglês e português são consolidadas; a pesquisa de satisfação da F1 TV não aparece como conteúdo
+- Etapas da temporada atual exibidas diretamente, sem a seção duplicada "Post-Race"
 - Arquivo de temporadas e páginas do menu atual
 - Reprodução HLS
 - Reprodução DASH/MPD com Widevine

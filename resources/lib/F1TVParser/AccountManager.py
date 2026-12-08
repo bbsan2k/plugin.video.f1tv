@@ -32,16 +32,17 @@ __OIDC_ISSUER__ = 'https://id.formula1.com/as'
 __OIDC_CLIENT_ID__ = 'df7c78a7-b07c-4ec9-9e0e-9da2149e939f'
 __OIDC_REDIRECT_URI__ = 'https://account.formula1.com/#//login/'
 __OIDC_CONFIGURATION_URL__ = __OIDC_ISSUER__ + '/.well-known/openid-configuration'
+__OIDC_FRONTEND_CONFIG_URL__ = 'https://account.formula1.com/scripts/main.min.js'
 __OIDC_ACR_VALUES__ = 'df7178db6ded1b80e7c4a604cb5a122b'
 __OIDC_SCOPE__ = 'openid profile f1tv_groups email address'
 __OIDC_LANGUAGE__ = 'pt'
 __OIDC_USER_AGENT__ = (
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-    '(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0'
+    '(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36'
 )
 __OIDC_ACCEPT_LANGUAGE__ = 'pt-BR,pt;q=0.9,en;q=0.8,en-GB;q=0.7,en-US;q=0.6'
 __OIDC_CLIENT_HINT_HEADERS__ = {
-    'sec-ch-ua': '"Chromium";v="158", "Not.A/Brand";v="24", "Microsoft Edge";v="158"',
+    'sec-ch-ua': '"Not_A Brand";v="99", "Chromium";v="158", "Google Chrome";v="158"',
     'sec-ch-ua-mobile': '?0',
     'sec-ch-ua-platform': '"Windows"'
 }
@@ -146,13 +147,19 @@ class AccountManager:
 
         oidc_config, token_endpoint = self._requestOidcConfiguration()
         authorize_endpoint = oidc_config.get('authorization_endpoint')
-        if not authorize_endpoint or not token_endpoint:
+        if (
+            not isinstance(authorize_endpoint, str) or
+            not isinstance(token_endpoint, str) or
+            not authorize_endpoint or
+            not token_endpoint
+        ):
             raise ValueError('Account login configuration is incomplete.')
 
         authorize_target = urlparse(authorize_endpoint)
         if (
             authorize_target.scheme != 'https' or
             authorize_target.hostname != 'id.formula1.com' or
+            authorize_target.port is not None or
             authorize_target.username is not None or
             authorize_target.password is not None
         ):
@@ -166,176 +173,140 @@ class AccountManager:
         state = uuid.uuid4().hex
         nonce = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode('ascii').rstrip('=')
 
+        client_id, policy_id = self._requestDavinciConfiguration()
         authorize_params = {
-            'client_id': __OIDC_CLIENT_ID__,
-            'redirect_uri': __OIDC_REDIRECT_URI__,
+            'client_id': client_id,
             'response_type': 'code',
-            'scope': __OIDC_SCOPE__,
+            'response_mode': 'pi.flow',
+            'scope': 'openid',
             'state': state,
             'nonce': nonce,
             'code_challenge': code_challenge,
             'code_challenge_method': 'S256',
-            'acr_values': __OIDC_ACR_VALUES__,
-            'journey': 'login',
-            'ch': 'TVWB',
-            'language': __OIDC_LANGUAGE__
+            'acr_values': policy_id
         }
         authorize_url = '{}?{}'.format(authorize_endpoint, urlencode(authorize_params))
-
-        browser_headers = dict(self.auth_headers)
-        browser_headers.update({
-            'User-Agent': __OIDC_USER_AGENT__,
+        ping_headers = dict(__OIDC_CLIENT_HINT_HEADERS__)
+        ping_headers.update({
             'Accept': 'application/json',
             'Accept-Language': __OIDC_ACCEPT_LANGUAGE__,
             'Origin': 'https://account.formula1.com',
-            'Referer': 'https://account.formula1.com/'
+            'Referer': 'https://account.formula1.com/',
+            'Sec-Fetch-Dest': 'empty',
+            'Sec-Fetch-Mode': 'cors',
+            'Sec-Fetch-Site': 'same-site',
+            'X-Requested-With': 'ping-sdk',
+            'User-Agent': __OIDC_USER_AGENT__
         })
-        authorize_response = self.session.get(authorize_url, headers=browser_headers)
+        authorize_response = self.session.get(authorize_url, headers=ping_headers)
         if not authorize_response.ok:
-            raise ValueError(
-                'F1 TV direct login could not start the authorization flow (HTTP {}).'.format(
-                    authorize_response.status_code
-                )
-            )
-
-        authorize_text = getattr(authorize_response, 'text', '') or ''
-        policy_match = re.search(
-            r'/davinci/policy/([A-Za-z0-9_-]+)/start',
-            authorize_text
-        )
-        policy_id = (
-            policy_match.group(1)
-            if policy_match
-            else __OIDC_ACR_VALUES__
-        )
-        start_url = 'https://id.formula1.com/davinci/policy/{}/start'.format(policy_id)
-        start_headers = dict(browser_headers)
-        start_headers.update({
-            'Accept': 'application/json',
-            'Content-Type': 'application/json',
-            'Origin': 'https://id.formula1.com',
-            'Referer': authorize_url
-        })
-        start_response = self.session.post(start_url, json={}, headers=start_headers)
-        if not start_response.ok:
-            raise ValueError(
-                'F1 TV direct login could not start authentication (HTTP {}).'.format(
-                    start_response.status_code
-                )
+            self._raiseLoginFailure(
+                'starting the direct identity-provider authorization',
+                authorize_response
             )
         try:
-            start_data = start_response.json()
+            flow_data = authorize_response.json()
         except ValueError:
             raise ValueError('F1 TV returned an invalid authentication response.')
+        try:
+            submit_url = flow_data['_links']['next']['href']
+            interaction_id = flow_data['interactionId']
+            flow_id = flow_data['id']
+            event_name = flow_data['eventName']
+        except (KeyError, TypeError):
+            raise ValueError('F1 TV returned an incomplete authentication flow.')
+        if (
+            not isinstance(submit_url, str) or
+            not isinstance(interaction_id, str) or
+            not interaction_id or
+            not isinstance(flow_id, str) or
+            not flow_id or
+            not isinstance(event_name, str) or
+            not event_name
+        ):
+            raise ValueError('F1 TV returned an incomplete authentication flow.')
+        try:
+            submit_target = urlparse(submit_url)
+            submit_port = submit_target.port
+        except ValueError:
+            raise ValueError('F1 TV returned an invalid authentication URL.')
+        if (
+            submit_target.scheme != 'https' or
+            submit_target.hostname != 'id.formula1.com' or
+            submit_port is not None or
+            submit_target.username is not None or
+            submit_target.password is not None
+        ):
+            raise ValueError('F1 TV returned an invalid authentication URL.')
 
-        interaction_id = start_data.get('interactionId')
-        connection_id = start_data.get('connectionId')
-        if not interaction_id or not connection_id:
-            raise ValueError('F1 TV direct login response is missing interaction data.')
-
-        credential_url = (
-            'https://id.formula1.com/davinci/connections/{}/'
-            'capabilities/customHTMLTemplate'
-        ).format(connection_id)
-        credential_payload = {
-            'id': start_data.get('id'),
-            'nextEvent': {
-                'constructType': 'skEvent',
-                'eventName': 'continue',
-                'params': [],
-                'eventType': 'post',
-                'postProcess': {}
-            },
-            'parameters': {
-                'buttonType': 'form-submit',
-                'buttonValue': 'SIGNIN',
-                'username': username,
-                'password': password
-            },
-            'eventName': 'continue',
+        flow_headers = dict(ping_headers)
+        flow_headers.update({
+            'Content-Type': 'application/json',
+            'Referer': authorize_url,
+            'X-Requested-With': 'ping-sdk',
             'interactionId': interaction_id
-        }
+        })
         credential_response = self.session.post(
-            credential_url,
-            json=credential_payload,
-            headers=start_headers
+            submit_url,
+            json={
+                'id': flow_id,
+                'eventName': event_name,
+                'interactionId': interaction_id,
+                'parameters': {
+                    'eventType': 'submit',
+                    'data': {
+                        'actionKey': 'SIGNIN',
+                        'formData': {
+                            'username': username,
+                            'password': password
+                        }
+                    }
+                }
+            },
+            headers=flow_headers
         )
-        if not credential_response.ok:
-            raise ValueError(
-                'F1 TV direct login rejected the credentials (HTTP {}).'.format(
-                    credential_response.status_code
-                )
-            )
         try:
             credential_data = credential_response.json()
         except ValueError:
             raise ValueError('F1 TV returned an invalid credential response.')
-
-        if not credential_data.get('success'):
+        if not isinstance(credential_data, dict):
+            raise ValueError('F1 TV returned an invalid credential response.')
+        if not credential_response.ok or credential_data.get('status') != 'COMPLETED':
             raise ValueError('F1 TV rejected the direct-login credentials.')
-        dv_response = credential_data.get('dvResponse')
-        if not isinstance(dv_response, str) or not dv_response:
-            raise ValueError('F1 TV direct login did not complete authentication.')
-
-        resume_headers = dict(browser_headers)
-        resume_headers.update({
-            'Accept': (
-                'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-            ),
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'Cache-Control': 'max-age=0',
-            'Origin': 'https://id.formula1.com',
-            'Referer': authorize_url
-        })
-        resume_response = self.session.post(
-            'https://id.formula1.com/as/resume',
-            data={'dvResponse': dv_response},
-            headers=resume_headers,
-            allow_redirects=False
+        auth_response = credential_data.get('authorizeResponse')
+        authorization_code = (
+            auth_response.get('code') if isinstance(auth_response, dict) else None
         )
-        location = resume_response.headers.get('Location') or resume_response.headers.get('location')
-        if not location:
-            raise ValueError('F1 TV direct login did not return an authorization callback.')
-
-        callback = urlparse(location)
-        callback_fragment = callback.fragment
-        if '?' in callback_fragment:
-            callback_fragment = callback_fragment.split('?', 1)[1]
-        callback_params = parse_qs(callback.query)
-        fragment_params = parse_qs(callback_fragment.lstrip('/?'))
-        for key in ('code', 'state', 'error'):
-            if not callback_params.get(key) and fragment_params.get(key):
-                callback_params[key] = fragment_params[key]
-
-        oauth_error = callback_params.get('error', [None])[0]
-        if oauth_error:
-            raise ValueError('F1 TV direct login was rejected.')
-        authorization_code = callback_params.get('code', [None])[0]
-        callback_state = callback_params.get('state', [None])[0]
+        callback_state = (
+            auth_response.get('state') if isinstance(auth_response, dict) else None
+        )
         if (
-            callback.scheme != 'https' or
-            callback.hostname != 'account.formula1.com' or
-            callback.username is not None or
-            callback.password is not None or
+            not isinstance(authorization_code, str) or
             not authorization_code or
             callback_state != state
         ):
             raise ValueError(
-                'F1 TV direct login callback is missing a valid authorization code or state.'
+                'F1 TV direct login response is missing a valid authorization code or state.'
             )
 
-        token_headers = dict(resume_headers)
+        token_headers = dict(__OIDC_CLIENT_HINT_HEADERS__)
         token_headers.update({
             'Accept': 'application/json',
-            'Content-Type': 'application/x-www-form-urlencoded'
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Accept-Language': __OIDC_ACCEPT_LANGUAGE__,
+            'Origin': 'https://account.formula1.com',
+            'Referer': 'https://account.formula1.com/',
+            'Sec-Fetch-Dest': 'empty',
+            'Sec-Fetch-Mode': 'cors',
+            'Sec-Fetch-Site': 'same-site',
+            'User-Agent': __OIDC_USER_AGENT__
         })
         token_response = self.session.post(
             token_endpoint,
             data={
                 'grant_type': 'authorization_code',
-                'client_id': __OIDC_CLIENT_ID__,
+                'client_id': client_id,
                 'code': authorization_code,
-                'redirect_uri': __OIDC_REDIRECT_URI__,
                 'code_verifier': code_verifier
             },
             headers=token_headers
@@ -352,6 +323,40 @@ class AccountManager:
             raise ValueError('F1 TV returned an invalid token response.')
         self._acceptTokenResponse(token_data)
 
+    def _requestDavinciConfiguration(self):
+        frontend_headers = dict(__OIDC_CLIENT_HINT_HEADERS__)
+        frontend_headers.update({
+            'Accept': '*/*',
+            'Accept-Language': __OIDC_ACCEPT_LANGUAGE__,
+            'Referer': 'https://account.formula1.com/',
+            'Sec-Fetch-Dest': 'script',
+            'Sec-Fetch-Mode': 'no-cors',
+            'Sec-Fetch-Site': 'same-origin',
+            'User-Agent': __OIDC_USER_AGENT__
+        })
+        response = self.session.get(
+            __OIDC_FRONTEND_CONFIG_URL__,
+            headers=frontend_headers
+        )
+        if not response.ok:
+            raise ValueError(
+                'Unable to retrieve the F1 TV sign-in configuration (HTTP {}).'.format(
+                    response.status_code
+                )
+            )
+
+        frontend_config = getattr(response, 'text', '') or ''
+        davinci_match = re.search(r'\bdavinci:\{([^}]*)\}', frontend_config)
+        if not davinci_match:
+            raise ValueError('The F1 TV sign-in configuration is invalid.')
+
+        davinci_config = davinci_match.group(1)
+        client_match = re.search(r'\bclientId:"([^"]+)"', davinci_config)
+        policy_match = re.search(r'\bacrValues:"([^"]+)"', davinci_config)
+        if not client_match or not policy_match:
+            raise ValueError('The F1 TV sign-in configuration is incomplete.')
+        return client_match.group(1), policy_match.group(1)
+
     def _accessTokenIsFresh(self, access_token, expires_at=None):
         if isinstance(expires_at, (int, float)):
             return expires_at - time.time() > 300
@@ -362,15 +367,20 @@ class AccountManager:
             return False
 
     def _requestOidcConfiguration(self):
+        configuration_headers = dict(__OIDC_CLIENT_HINT_HEADERS__)
+        configuration_headers.update({
+            'Accept': 'application/json',
+            'Accept-Language': __OIDC_ACCEPT_LANGUAGE__,
+            'Origin': 'https://account.formula1.com',
+            'Referer': 'https://account.formula1.com/',
+            'Sec-Fetch-Dest': 'empty',
+            'Sec-Fetch-Mode': 'cors',
+            'Sec-Fetch-Site': 'same-site',
+            'User-Agent': __OIDC_USER_AGENT__
+        })
         response = self.session.get(
             __OIDC_CONFIGURATION_URL__,
-            headers={
-                'Accept': 'application/json',
-                'Accept-Language': __OIDC_ACCEPT_LANGUAGE__,
-                'Origin': 'https://account.formula1.com',
-                'Referer': 'https://account.formula1.com/',
-                'User-Agent': __OIDC_USER_AGENT__
-            }
+            headers=configuration_headers
         )
         if not response.ok:
             raise ValueError('Unable to retrieve the F1 TV login configuration.')
@@ -379,8 +389,17 @@ class AccountManager:
         except ValueError:
             raise ValueError('The F1 TV login configuration is invalid.')
         token_endpoint = config.get('token_endpoint') if isinstance(config, dict) else None
-        if not token_endpoint:
+        if not isinstance(token_endpoint, str) or not token_endpoint:
             raise ValueError('The F1 TV login configuration has no token endpoint.')
+        token_target = urlparse(token_endpoint)
+        if (
+            token_target.scheme != 'https' or
+            token_target.hostname != 'id.formula1.com' or
+            token_target.port is not None or
+            token_target.username is not None or
+            token_target.password is not None
+        ):
+            raise ValueError('F1 TV returned an invalid token endpoint.')
         return config, token_endpoint
 
     def _acceptTokenResponse(self, token_data, previous_refresh_token=None):
@@ -533,7 +552,7 @@ class AccountManager:
 
         return self.auth_headers.get('apikey', ''), self.auth_headers.get('cd-systemid', '')
 
-    def _raiseAutomaticLoginFailure(self, step, response=None):
+    def _raiseLoginFailure(self, step, response=None):
         status = ''
         provider_code = None
         if response is not None:
@@ -554,7 +573,7 @@ class AccountManager:
         if provider_code:
             status = status[:-1] + ', provider code {})'.format(provider_code)
         raise ValueError(
-            'F1 TV browser sign-in failed while {}{}. Check the browser sign-in and retry.'.format(
+            'F1 TV sign-in failed while {}{}. Check the sign-in and retry.'.format(
                 step, status
             )
         )
@@ -668,14 +687,14 @@ class AccountManager:
             headers=token_headers
         )
         if not token_response.ok:
-            self._raiseAutomaticLoginFailure(
+            self._raiseLoginFailure(
                 'exchanging the browser authorization code',
                 token_response
             )
         try:
             token_data = token_response.json()
         except ValueError:
-            self._raiseAutomaticLoginFailure('reading the token response', token_response)
+            self._raiseLoginFailure('reading the token response', token_response)
         self._acceptTokenResponse(token_data, getattr(self, 'refresh_token', None))
         webbrowser.open('https://f1tv.formula1.com/', new=0)
 

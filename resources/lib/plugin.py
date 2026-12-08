@@ -13,6 +13,7 @@ from datetime import datetime
 import time
 import requests
 import re
+import traceback
 
 
 # Get the plugin url in plugin:// notation.
@@ -25,6 +26,45 @@ _ADDON = xbmcaddon.Addon()
 
 def fix_string(string_to_fix):
     return u' '.join(string_to_fix).strip()
+
+
+def _set_video_info(list_item, info):
+    get_video_tag = getattr(list_item, 'getVideoInfoTag', None)
+    if not callable(get_video_tag):
+        list_item.setInfo('video', info)
+        return
+    video_tag = get_video_tag()
+    if video_tag is None:
+        list_item.setInfo('video', info)
+        return
+
+    fields = {
+        'title': ('setTitle', str),
+        'plot': ('setPlot', str),
+        'year': ('setYear', int),
+        'genre': ('setGenres', lambda value: [value] if isinstance(value, str) else value),
+        'mediatype': ('setMediaType', str)
+    }
+    setters = []
+    for key, (method_name, convert) in fields.items():
+        value = info.get(key)
+        if value is None:
+            continue
+        method = getattr(video_tag, method_name, None)
+        if not callable(method):
+            list_item.setInfo('video', info)
+            return
+        try:
+            value = convert(value)
+        except (TypeError, ValueError):
+            if key == 'year':
+                continue
+            raise
+        setters.append((method, value))
+
+    for method, value in setters:
+        method(value)
+
 
 def get_url(**kwargs):
     """
@@ -67,21 +107,23 @@ def get_mainpage():
 
 def _add_home_rails(rails, page_id=None):
     for rail in rails:
-        list_item = xbmcgui.ListItem(label=rail['title'])
-        if rail.get('page_id'):
-            if rail.get('search'):
-                url = get_url(action='search_modern_content')
-            else:
-                url = get_url(
-                    action='list_modern_page',
-                    page_id=rail['page_id'],
-                    page_title=rail['title']
-                )
+        title = rail['title']
+        if rail.get('search'):
+            title = _ADDON.getLocalizedString(40011) or 'Search F1 TV'
+        list_item = xbmcgui.ListItem(label=title)
+        if rail.get('search'):
+            url = get_url(action='search_modern_content')
+        elif rail.get('page_id'):
+            url = get_url(
+                action='list_modern_page',
+                page_id=rail['page_id'],
+                page_title=title
+            )
         else:
             route_params = {
                 'action': 'list_home_rail',
                 'rail_id': rail['id'],
-                'rail_title': rail['title']
+                'rail_title': title
             }
             if page_id is not None:
                 route_params['page_id'] = page_id
@@ -101,7 +143,14 @@ def list_home_rail(rail_id, rail_title, page_id=None):
 
     xbmcplugin.setPluginCategory(_handle, rail_title)
     xbmcplugin.setContent(_handle, 'videos')
-    for card in rail['items']:
+    _add_modern_cards(rail['items'])
+
+    xbmcplugin.addSortMethod(_handle, xbmcplugin.SORT_METHOD_UNSORTED)
+    xbmcplugin.endOfDirectory(_handle)
+
+
+def _add_modern_cards(cards):
+    for card in cards:
         metadata = card.get('metadata')
         if not isinstance(metadata, dict):
             continue
@@ -114,16 +163,32 @@ def list_home_rail(rail_id, rail_title, page_id=None):
         actions = card.get('actions')
         action = actions[0] if isinstance(actions, list) and actions else {}
         action_uri = action.get('uri', '') if isinstance(action, dict) else ''
-        page_match = re.search(r'/PAGE/([0-9]+)/PRO/2(?:\?|$)', action_uri)
+        page_match = (
+            re.search(r'/PAGE/([0-9]+)/PRO/2(?:\?|$)', action_uri)
+            if isinstance(action_uri, str) else None
+        )
+        emf_attributes = metadata.get('emfAttributes')
+        embedded_page_id = (
+            emf_attributes.get('PageID')
+            if isinstance(emf_attributes, dict) else None
+        )
+        if embedded_page_id is not None and str(embedded_page_id).isdigit():
+            page_id = str(embedded_page_id)
+        else:
+            page_id = page_match.group(1) if page_match else None
         is_video = content_type == 'VIDEO' and content_id is not None
-        if not is_video and not page_match:
+        is_content_folder = (
+            content_type in ('BUNDLE', 'GROUP_OF_BUNDLES') and
+            content_id is not None
+        )
+        if not is_video and not page_id and not is_content_folder:
             continue
 
         list_item = xbmcgui.ListItem(label=title)
         image = metadata.get('pictureUrl') or ''
         if image:
             list_item.setArt({'thumb': image, 'icon': image, 'fanart': image})
-        list_item.setInfo('video', {
+        _set_video_info(list_item, {
             'title': title,
             'plot': metadata.get('shortDescription', ''),
             'year': metadata.get('year'),
@@ -135,15 +200,47 @@ def list_home_rail(rail_id, rail_title, page_id=None):
             list_item.setProperty('IsPlayable', 'true')
             url = get_url(action='playModernContent', content_id=content_id)
             is_folder = False
-        else:
+        elif page_id:
             url = get_url(
                 action='list_modern_page',
-                page_id=page_match.group(1),
+                page_id=page_id,
                 page_title=title
+            )
+            is_folder = True
+        else:
+            url = get_url(
+                action='list_modern_content',
+                content_id=content_id,
+                content_title=title
             )
             is_folder = True
         xbmcplugin.addDirectoryItem(_handle, url, list_item, is_folder)
 
+
+def list_modern_content(content_id, content_title):
+    xbmcplugin.setPluginCategory(_handle, content_title)
+    xbmcplugin.setContent(_handle, 'videos')
+    catalog = _api_manager.getModernVideoCatalog(content_id)
+    cards = []
+    containers = catalog.get('containers') if isinstance(catalog, dict) else None
+    if isinstance(containers, list):
+        for container in containers:
+            if not isinstance(container, dict):
+                continue
+            items = container.get('contentItems')
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                metadata = item.get('metadata')
+                if not isinstance(metadata, dict):
+                    continue
+                cards.append({
+                    'id': item.get('contentId'),
+                    'metadata': metadata
+                })
+    _add_modern_cards(cards)
     xbmcplugin.addSortMethod(_handle, xbmcplugin.SORT_METHOD_UNSORTED)
     xbmcplugin.endOfDirectory(_handle)
 
@@ -151,13 +248,32 @@ def list_home_rail(rail_id, rail_title, page_id=None):
 def list_modern_page(page_id, page_title):
     xbmcplugin.setPluginCategory(_handle, page_title)
     xbmcplugin.setContent(_handle, 'videos')
-    _add_home_rails(_api_manager.getHomeRails(page_id=page_id), page_id=page_id)
+    rails = _api_manager.getHomeRails(page_id=page_id)
+    year_match = re.search(r'\b(20\d{2})\b', page_title)
+    is_current_season = (
+        year_match is not None and
+        int(year_match.group(1)) == datetime.now().year and
+        ('season' in page_title.lower() or 'temporada' in page_title.lower())
+    )
+    if is_current_season:
+        season_cards = []
+        for rail in rails:
+            title = rail.get('title')
+            if isinstance(title, str) and title.strip().lower() == 'post-race':
+                continue
+            items = rail.get('items')
+            if isinstance(items, list):
+                season_cards.extend(items)
+        _add_modern_cards(season_cards)
+    else:
+        _add_home_rails(rails, page_id=page_id)
     xbmcplugin.addSortMethod(_handle, xbmcplugin.SORT_METHOD_UNSORTED)
     xbmcplugin.endOfDirectory(_handle)
 
 
 def search_modern_content():
-    query = xbmcgui.Dialog().input('Search F1 TV')
+    search_title = _ADDON.getLocalizedString(40011) or 'Search F1 TV'
+    query = xbmcgui.Dialog().input(search_title)
     if not isinstance(query, str) or not query.strip():
         xbmcplugin.endOfDirectory(_handle)
         return
@@ -186,52 +302,12 @@ def search_modern_content():
         xbmcplugin.endOfDirectory(_handle)
         return
 
-    xbmcplugin.setPluginCategory(_handle, 'Search: {}'.format(query))
+    xbmcplugin.setPluginCategory(
+        _handle,
+        '{}: {}'.format(search_title, query)
+    )
     xbmcplugin.setContent(_handle, 'videos')
-    for card in results:
-        metadata = card.get('metadata')
-        if not isinstance(metadata, dict):
-            continue
-        title = metadata.get('title') or metadata.get('label')
-        if not title:
-            continue
-
-        content_id = metadata.get('contentId')
-        is_video = metadata.get('contentType') == 'VIDEO' and content_id is not None
-        actions = card.get('actions')
-        action = actions[0] if isinstance(actions, list) and actions else {}
-        action_uri = action.get('uri', '') if isinstance(action, dict) else ''
-        page_match = (
-            re.search(r'/PAGE/([0-9]+)/PRO/2(?:\?|$)', action_uri)
-            if isinstance(action_uri, str) else None
-        )
-        if not is_video and not page_match:
-            continue
-
-        list_item = xbmcgui.ListItem(label=title)
-        image = metadata.get('pictureUrl') or ''
-        if image:
-            list_item.setArt({'thumb': image, 'icon': image, 'fanart': image})
-        list_item.setInfo('video', {
-            'title': title,
-            'plot': metadata.get('shortDescription', ''),
-            'year': metadata.get('year'),
-            'genre': 'Motorsport',
-            'mediatype': 'video'
-        })
-
-        if is_video:
-            list_item.setProperty('IsPlayable', 'true')
-            url = get_url(action='playModernContent', content_id=content_id)
-            is_folder = False
-        else:
-            url = get_url(
-                action='list_modern_page',
-                page_id=page_match.group(1),
-                page_title=title
-            )
-            is_folder = True
-        xbmcplugin.addDirectoryItem(_handle, url, list_item, is_folder)
+    _add_modern_cards(results)
 
     if not results:
         xbmcgui.Dialog().notification(
@@ -275,7 +351,7 @@ def list_episode(episode):
                     'icon': thumb,
                     'fanart': thumb})
 
-    list_item.setInfo('video', {'title': episode['title'],
+    _set_video_info(list_item, {'title': episode['title'],
                                 'genre': "Motorsport",
                                 'mediatype': 'video'})
 
@@ -299,7 +375,7 @@ def list_seasons():
 
         list_item = xbmcgui.ListItem(label=str(season['year']))
 
-        list_item.setInfo('video', {'title': str(season['year']),
+        _set_video_info(list_item, {'title': str(season['year']),
                                     'genre': "Motorsport",
                                     'mediatype': 'video'})
 
@@ -333,7 +409,7 @@ def list_circuits():
             continue
         list_item = xbmcgui.ListItem(label=circuit['name'])
 
-        list_item.setInfo('video', {'title': circuit['name'],
+        _set_video_info(list_item, {'title': circuit['name'],
                                     'genre': "Motorsport",
                                     'mediatype': 'video'})
 
@@ -386,7 +462,7 @@ def list_season_events(season_uid, year):
                           'icon': thumb,
                           'fanart': thumb})
 
-        list_item.setInfo('video', {'title': event['name'],
+        _set_video_info(list_item, {'title': event['name'],
                                     'genre': "Motorsport",
                                     'mediatype': 'video'})
 
@@ -437,7 +513,7 @@ def list_circuit_events(circuit_url, circuit_name):
                           'icon': thumb,
                           'fanart': thumb})
 
-        list_item.setInfo('video', {'title': event['official_name'],
+        _set_video_info(list_item, {'title': event['official_name'],
                                     'genre': "Motorsport",
                                     'mediatype': 'video'})
         event_uid=event['self'].split('/')[3]
@@ -482,7 +558,7 @@ def list_sessions(event_uid, event_name):
                           'icon': thumb,
                           'fanart': thumb})
 
-        list_item.setInfo('video', {'title': session['name'],
+        _set_video_info(list_item, {'title': session['name'],
                                     'genre': "Motorsport",
                                     'mediatype': 'video'})
 
@@ -535,7 +611,7 @@ def list_session_content(session_uid, session_name):
                           'icon': thumb,
                           'fanart': thumb})
 
-        list_item.setInfo('video', {'title': name,
+        _set_video_info(list_item, {'title': name,
                                     'genre': "Motorsport",
                                     'mediatype': 'video'})
 
@@ -615,8 +691,6 @@ def playAdaptiveStream(stream_url, manifest_type='hls', entitlement_token=None):
     play_item = xbmcgui.ListItem(path=stream_url)
     play_item.setProperty('IsPlayable', 'true')
     play_item.setProperty('inputstream', 'inputstream.adaptive')
-    play_item.setProperty('inputstreamaddon', 'inputstream.adaptive')
-    play_item.setProperty('inputstream.adaptive.manifest_type', manifest_type)
 
     if manifest_type.lower() == 'mpd':
         license_url = _ADDON.getSetting('license_url').strip()
@@ -637,10 +711,19 @@ def playAdaptiveStream(stream_url, manifest_type='hls', entitlement_token=None):
     xbmcplugin.setResolvedUrl(_handle, True, listitem=play_item)
 
 def playModernContent(content_id, channel_id=None):
-    stream_url, manifest_type, entitlement_token = _api_manager.getModernManifest(
-        content_id=content_id,
-        channel_id=channel_id
-    )
+    lookup_started = time.time()
+    try:
+        stream_url, manifest_type, entitlement_token = _api_manager.getModernManifest(
+            content_id=content_id,
+            channel_id=channel_id
+        )
+    finally:
+        xbmc.log(
+            'F1 TV playback manifest lookup took {:.3f}s.'.format(
+                time.time() - lookup_started
+            ),
+            xbmc.LOGDEBUG
+        )
     if manifest_type == 'mpd':
         playAdaptiveStream(stream_url, 'mpd', entitlement_token)
     elif manifest_type == 'hls':
@@ -684,6 +767,8 @@ def router(paramstring):
             list_home_rail(params['rail_id'], params['rail_title'], params.get('page_id'))
         elif params['action'] == 'list_modern_page':
             list_modern_page(params['page_id'], params['page_title'])
+        elif params['action'] == 'list_modern_content':
+            list_modern_content(params['content_id'], params['content_title'])
         elif params['action'] == 'search_modern_content':
             search_modern_content()
         elif params['action'] == 'list_season_events':
@@ -751,6 +836,13 @@ def run():
     except (ValueError, requests.exceptions.RequestException) as error:
         error_message = str(error)
         xbmc.log(error_message, xbmc.LOGERROR)
+        xbmc.log(
+            'F1 TV sign-in traceback ({}):\n{}'.format(
+                type(error).__name__,
+                ''.join(traceback.format_tb(error.__traceback__))
+            ),
+            xbmc.LOGERROR
+        )
         xbmcgui.Dialog().notification(
             'F1 TV sign-in failed',
             error_message,
