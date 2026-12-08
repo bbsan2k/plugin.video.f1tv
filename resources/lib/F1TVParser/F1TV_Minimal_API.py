@@ -90,6 +90,20 @@ __MODERN_API_HEADERS__ = {
     )
 }
 
+def _extract_card_media(metadata):
+    """Return the thumbnail and description of a menu/rail when present."""
+    if not isinstance(metadata, dict):
+        return {}
+    media = {}
+    picture = metadata.get('pictureUrl')
+    if isinstance(picture, str) and picture.strip():
+        media['picture'] = picture.strip()
+    description = metadata.get('shortDescription') or metadata.get('longDescription')
+    if isinstance(description, str) and description.strip():
+        media['description'] = description.strip()
+    return media
+
+
 def find_manifest_url(value):
     """Find an MPD or manifest URL in a variable-shaped DASH response."""
     if isinstance(value, dict):
@@ -513,6 +527,7 @@ class F1TV_API:
                                 'title': title,
                                 'search': True
                             }
+                            menu_link.update(_extract_card_media(metadata))
                             page_match = re.search(
                                 r'/PAGE/([0-9]+)/PRO/2(?:\?.*)?$',
                                 action_uri
@@ -531,6 +546,7 @@ class F1TV_API:
                             'title': title,
                             'page_id': page_match.group(1)
                         }
+                        menu_link.update(_extract_card_media(metadata))
                         menu_links.append(menu_link)
                         break
 
@@ -567,11 +583,13 @@ class F1TV_API:
                 title = pending_title
                 pending_title = ''
             if title and items:
-                rails.append({
+                rail = {
                     'id': str(container.get('id', '')),
                     'title': title,
                     'items': items
-                })
+                }
+                rail.update(_extract_card_media(metadata))
+                rails.append(rail)
         search_rail = None
         filtered_rails = []
         for rail in rails:

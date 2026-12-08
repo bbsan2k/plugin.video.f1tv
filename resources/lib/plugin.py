@@ -111,6 +111,16 @@ def _add_home_rails(rails, page_id=None):
         if rail.get('search'):
             title = _ADDON.getLocalizedString(40011) or 'Search F1 TV'
         list_item = xbmcgui.ListItem(label=title)
+        image = rail.get('picture') or ''
+        if image:
+            list_item.setArt({'thumb': image, 'icon': image, 'fanart': image})
+        description = rail.get('description') or ''
+        if description:
+            _set_video_info(list_item, {
+                'title': title,
+                'plot': description,
+                'mediatype': 'video'
+            })
         if rail.get('search'):
             url = get_url(action='search_modern_content')
         elif rail.get('page_id'):
