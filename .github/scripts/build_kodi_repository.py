@@ -93,10 +93,40 @@ def _write_repository_index(output_path, addon_manifests):
     )
 
 
+def _write_download_index(output_path, addon_version, repository_version):
+    links = (
+        ('repository.jimmiepsj-{}.zip'.format(repository_version), 'Kodi repository'),
+        ('plugin.video.f1tv-{}.zip'.format(addon_version), 'F1 TV Kodi add-on'),
+        ('addons.xml', 'Add-on index'),
+        ('addons.xml.md5', 'Add-on index checksum'),
+    )
+    link_items = '\n'.join(
+        '        <li><a href="{}">{}</a></li>'.format(filename, label)
+        for filename, label in links
+    )
+    page = """<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>jimmiepsj Kodi Repository</title>
+</head>
+<body>
+    <h1>jimmiepsj Kodi Repository</h1>
+    <p>Use this source in Kodi's file manager to install the repository ZIP.</p>
+    <ul>
+{}
+    </ul>
+</body>
+</html>
+""".format(link_items)
+    (output_path / 'index.html').write_text(page, encoding='utf-8')
+
+
 def build(output_path):
     output_path.mkdir(parents=True, exist_ok=True)
     addon_manifest = ROOT / 'addon.xml'
-    addon_id, _ = _read_addon_identity(addon_manifest)
+    addon_id, addon_version = _read_addon_identity(addon_manifest)
     icon_path = ROOT / 'resources' / 'F1TV_Logo.png'
     repository_manifest = REPOSITORY_ADDON / 'addon.xml'
     _, repository_version = _read_addon_identity(repository_manifest)
@@ -107,6 +137,7 @@ def build(output_path):
         output_path,
         [addon_manifest, repository_manifest]
     )
+    _write_download_index(output_path, addon_version, repository_version)
     return output_path / '{}-{}.zip'.format(REPOSITORY_ID, repository_version)
 
 

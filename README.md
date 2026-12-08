@@ -46,11 +46,12 @@ instalação do repositório é necessária apenas uma vez; depois, o Kodi insta
 atualiza o F1 TV Plugin diretamente.
 
 1. Habilite **Fontes desconhecidas** em **Configurações > Sistema > Add-ons**.
-2. Baixe o [ZIP do repositório Kodi](https://jimmiepsj.github.io/plugin.video.f1tv/repository.jimmiepsj-1.0.0.zip)
-   no dispositivo que executa Kodi.
-3. No Kodi, escolha **Add-ons > Instalar a partir de um arquivo ZIP** e selecione
-   o ZIP `repository.jimmiepsj`.
-4. Escolha **Instalar a partir do repositório > jimmiepsj Kodi Repository >
+2. No Kodi, abra **Configurações > Gerenciador de arquivos > Adicionar fonte**.
+3. Informe `https://jimmiepsj.github.io/plugin.video.f1tv/` como endereço e dê
+   um nome, por exemplo, `jimmiepsj`.
+4. Escolha **Add-ons > Instalar a partir de um arquivo ZIP > jimmiepsj** e
+   selecione `repository.jimmiepsj-1.0.0.zip`.
+5. Escolha **Instalar a partir do repositório > jimmiepsj Kodi Repository >
    Complementos de vídeo > F1TV Kodi Plugin > Instalar**.
 
 Para instalações futuras, abra **Meus add-ons > Add-ons de vídeo > F1TV Kodi
@@ -58,8 +59,8 @@ Plugin > Versões** ou deixe as atualizações automáticas do Kodi habilitadas.
 Não é necessário desinstalar o complemento nem reiniciar o Kodi para uma
 atualização normal.
 
-Se o ZIP do repositório ainda não estiver disponível, a publicação inicial do
-GitHub Pages ainda não foi concluída. Consulte a execução **Publish Kodi
+Se a fonte não exibir os arquivos, a publicação inicial do GitHub Pages ainda
+não foi concluída. Consulte a execução **Publish Kodi
 repository** na aba **Actions** do GitHub e as instruções de configuração em
 [`publish-kodi-repository.yml`](.github/workflows/publish-kodi-repository.yml).
 O workflow tenta habilitar o Pages automaticamente. Se o GitHub negar essa
