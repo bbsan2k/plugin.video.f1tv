@@ -1,3 +1,6 @@
+v0.1.11
+- Fix missing thumbnails: build the full image URL from the image id returned by the API
+
 v0.1.10
 - Use the F1 TV content search page and display its bundle results
 - Merge equivalent localized home entries and hide the F1 TV satisfaction survey
