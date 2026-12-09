@@ -28,6 +28,20 @@ def fix_string(string_to_fix):
     return u' '.join(string_to_fix).strip()
 
 
+F1TV_IMAGE_BASE = 'https://f1tv.formula1.com/image-resizer/image'
+
+
+def _image_url(picture, width=640, height=360):
+    """The API sends an image id in pictureUrl; Kodi needs a full URL."""
+    if not isinstance(picture, str) or not picture.strip():
+        return ''
+    picture = picture.strip()
+    if picture.lower().startswith(('http://', 'https://')):
+        return picture
+    return '{}/{}?w={}&h={}&q=HI&o=L'.format(
+        F1TV_IMAGE_BASE, picture.lstrip('/'), width, height)
+
+
 def _set_video_info(list_item, info):
     get_video_tag = getattr(list_item, 'getVideoInfoTag', None)
     if not callable(get_video_tag):
@@ -185,7 +199,7 @@ def _add_modern_cards(cards):
             continue
 
         list_item = xbmcgui.ListItem(label=title)
-        image = metadata.get('pictureUrl') or ''
+        image = _image_url(metadata.get('pictureUrl'))
         if image:
             list_item.setArt({'thumb': image, 'icon': image, 'fanart': image})
         _set_video_info(list_item, {
