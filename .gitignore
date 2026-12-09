@@ -1,5 +1,6 @@
 *.pyc
 *.pyo
+*.har
 .DS*
 .pylint_rc
 /.idea

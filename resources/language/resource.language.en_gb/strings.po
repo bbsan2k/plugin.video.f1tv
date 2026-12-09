@@ -45,3 +45,31 @@ msgstr "API-Key"
 msgctxt "#40004"
 msgid "System-ID"
 msgstr "System-ID"
+
+msgctxt "#40005"
+msgid "Widevine license API key"
+msgstr "Widevine license API key"
+
+msgctxt "#40006"
+msgid "Widevine license URL"
+msgstr "Widevine license URL"
+
+msgctxt "#40007"
+msgid "Initial F1 TV refresh token (optional)"
+msgstr "Initial F1 TV refresh token (optional)"
+
+msgctxt "#40008"
+msgid "F1 TV sign-in"
+msgstr "F1 TV sign-in"
+
+msgctxt "#40009"
+msgid "Complete sign-in in your browser, then return to Kodi and paste the full address bar URL."
+msgstr "Complete sign-in in your browser, then return to Kodi and paste the full address bar URL."
+
+msgctxt "#40010"
+msgid "Paste the complete F1 TV return URL"
+msgstr "Paste the complete F1 TV return URL"
+
+msgctxt "#40011"
+msgid "Search F1 TV"
+msgstr "Search F1 TV"
